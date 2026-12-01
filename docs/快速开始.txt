@@ -32,6 +32,11 @@
   python tools/smoke_test.py     # 应输出全部通过
 
 
+【拍摄后先自检】
+  python tools/check_video.py 录像.mp4     # ✅可用 / ⚠️建议改进 / ❌不可用
+  不合格就重拍；过曝/模糊会让系统报"无法评估"（不会报"未反射"）
+
+
 【专业版（可选）】
 
   git clone git@github.com:pupil-recognization-web/pupil-recognition-web-pro.git

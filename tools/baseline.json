@@ -59,8 +59,8 @@
   "constriction_pct": 2.5,
   "gaze_stability": null,
   "npi": null,
-  "reflex": "未引出（需复核刺激与录像）",
-  "triage": "尽快"
+  "reflex": "无法评估（质量一般且未见可靠收缩）",
+  "triage": "复查"
  },
  "f_baseline_plr_seg.csv": {
   "_stim": 1.2,
@@ -151,6 +151,15 @@
   "npi": null,
   "reflex": "未引出（需复核刺激与录像）",
   "triage": "尽快"
+ },
+ "probe_baseline_plr_seg.csv": {
+  "_stim": 3.4,
+  "baseline_mm": 2.84,
+  "constriction_pct": null,
+  "gaze_stability": null,
+  "npi": null,
+  "reflex": "无法评估（未能提取到有效 PLR 曲线）",
+  "triage": "复查"
  },
  "s2_baseline_plr_seg.csv": {
   "_stim": 1.6,

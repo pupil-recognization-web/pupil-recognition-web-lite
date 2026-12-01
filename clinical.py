@@ -74,6 +74,9 @@ class ClinicalReport:
     keyframes: list = field(default_factory=list)  # [(图片路径, 说明)]
     no_stim: bool = False                       # 本次未做光刺激：只评形态/直径/眼位
     history_plot: Optional[str] = None          # 历次趋势折线（≥2 次记录时才有）
+    quality_level: str = "good"                 # good / warn / fail
+    quality_score: Optional[float] = None
+    quality_tips: list = field(default_factory=list)
 
     @property
     def usable(self) -> bool:
@@ -483,10 +486,38 @@ def build(csv_name: str, video_name: str = "", stimulus_time=None,
         rep.keyframes = _keyframes(video_path, None, None, Path(csv_name).stem)
         return rep
 
+    # 先评估成像质量：过曝/反光/曝光跳变/虹膜不可见时，宁可说"无法评估"
+    import quality as _q
+    qual = _q.assess(csv_name, video_path)
+
     res = plr_core.analyze(Path(ab.CSV_DIR) / csv_name,
                            stimulus_time=stimulus_time)
     if res is None:
-        return None
+        # 提取不到 PLR 曲线（过曝/遮挡/刺激标错）→ 仍要出一份"无法评估"的报告，
+        # 而不是让界面报错。临床上"测不出"和"没反射"必须能区分。
+        d0 = _mm_median(rows)
+        rep = ClinicalReport(
+            video=video_name or Path(csv_name).stem, csv_name=csv_name, frames=frames,
+            detection_level=level, detection_pct=pct,
+            baseline_mm=d0, minimum_mm=None, constriction_mm=None,
+            constriction_pct=None, velocity_mm_s=None, latency_s=None, npi=None,
+            reflex="无法评估（未能提取到有效 PLR 曲线）",
+            size_label=_size_label(d0), shape_label=_shape_label(csv_name),
+            stim_time=stimulus_time,
+            patient=(patient or "").strip(), examiner=(examiner or "").strip(),
+            gcs=(int(gcs) if gcs else None), signs=dict(signs or {}),
+            meds=dict(meds or {}), accommodation=(accommodation or "未查"),
+        )
+        rep.quality_level, rep.quality_score = qual.level, qual.score
+        rep.quality_tips = _q.suggest(qual)
+        rep.quality = [level_note] + list(qual.reasons) + [
+            "刺激后有效帧不足，未提取到 PLR 曲线。",
+            "请核对刺激时刻是否标在光照射的瞬间，并确认画面不过曝、不抖动。"]
+        rep.advice = ["本次未能测出对光反射（不是「反射消失」，而是「无法评估」）。",
+                      "请按建议改善拍摄条件后重拍，或人工复核瞳孔反应。"]
+        rep.assessment = assess(rep)
+        rep.keyframes = _keyframes(video_path, None, None, Path(csv_name).stem)
+        return rep
     c, p, q = res.curve, res.params, res.quality
 
     rep = ClinicalReport(
@@ -524,6 +555,23 @@ def build(csv_name: str, video_name: str = "", stimulus_time=None,
         rep.quality.append("录像帧率偏低，潜伏期只能粗略判断。")
     rep.advice = _advice(rep)
     rep.plot = _plot(res, csv_name)
+
+    # 质量门控：fail → 无法评估；warn 且未检出收缩 → 也无法评估（不能把"测不出"报成"未引出"）
+    rep.quality_level, rep.quality_score = qual.level, qual.score
+    rep.quality_tips = _q.suggest(qual)
+    rep.quality = list(rep.quality or []) + list(qual.reasons)
+    if qual.level == "fail":
+        rep.reflex = "无法评估（图像质量不足）"
+        rep.npi = None
+        rep.advice = (list(rep.advice or []) +
+                      ["本次图像质量不足以判读对光反射，请按建议改善后重拍；",
+                       "质量合格前，本报告 PLR / NPi 不作为临床依据。"])
+    elif qual.level == "warn" and not res.response:
+        rep.reflex = "无法评估（质量一般且未见可靠收缩）"
+        rep.npi = None
+        rep.advice = (list(rep.advice or []) +
+                      ["图像质量一般且未检出收缩，不能据此判断反射消失，建议改善拍摄条件后重拍。"])
+
     rep.assessment = assess(rep)
     rep.global_min_s = float(c.t[int(np.nanargmin(c.d))])
     rep.diagnostics = _diagnose(res, c)
@@ -804,6 +852,11 @@ def _weak(x):     return x is not None and x.reflex == "减弱"
 def _normal_size(x): return x is not None and x.baseline_mm is not None and 2.0 <= x.baseline_mm <= 5.0
 
 
+def _unknown(x) -> bool:
+    """反射是否"无法评估"（图像质量不足）。"""
+    return x is not None and x.reflex.startswith("无法评估")
+
+
 def _reflex_short(x) -> str:
     """把“未引出（需复核刺激与录像）”压成“未引出”，用于表格与分级理由。"""
     return "未引出" if _absent(x) else (x.reflex if x is not None else "—")
@@ -816,6 +869,7 @@ def assess(l: ClinicalReport, r: Optional[ClinicalReport] = None) -> Assessment:
     """
     dual = r is not None
     eyes = [l] + ([r] if r else [])
+    unknown = any(_unknown(x) for x in eyes)
     signs = (l.signs or {})
     has_ptosis = bool(signs.get("ptosis"))
     has_anhidrosis = bool(signs.get("anhidrosis"))
@@ -1074,4 +1128,24 @@ def assess(l: ClinicalReport, r: Optional[ClinicalReport] = None) -> Assessment:
     ]
     if has_diplopia:
         checklist.append("复视：交替遮盖试验、马氏杆/红玻璃（滑车神经麻痹的垂直位微小差异）")
+
+    # 质量不合格：阳性判断一律降级为人工核对，且不允许升级到"紧急"
+    # （否则过曝把瞳孔算大，会误报脑疝预警）
+    if any(getattr(x, "quality_level", "good") == "fail" for x in eyes):
+        for c in cats:
+            if c.is_positive:
+                c.verdict = "需人工核对（图像质量不足）"
+                c.basis = (c.basis + "；本次图像质量不足（过曝/反光/模糊/曝光跳变），"
+                           "直径与对光反射均不可靠")
+        triage, reason = "复查", "图像质量不足，本次瞳孔与对光反射结论不可靠，请改善拍摄条件后重拍"
+
+    # 反射无法评估：补一条人工核对项
+    if unknown:
+        cats.append(Category(
+            "对光反射评估", "需人工核对",
+            "本次未能可靠测量 PLR（图像质量不足或未能提取曲线）",
+            "改善光照与曝光后重拍：锁定曝光、避免光斑直射、固定距离、提高帧率"))
+        if triage == "常规":
+            triage, reason = "复查", "对光反射未能可靠判读，建议重拍后复查"
+
     return Assessment(triage, reason, cats, checklist)
